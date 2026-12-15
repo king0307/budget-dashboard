@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="am">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>የቤት በጀት</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+Ethiopic:wght@400;500;600;700&display=swap">
+<style>
+:root { --green:#0F5C4A; --ink:#17211E; --muted:#55645F; --line:#E1E9E6; --bg:#EDF2F0; color-scheme: light; }
+* { box-sizing: border-box; }
+body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.5 "Noto Sans Ethiopic",system-ui,sans-serif; padding-bottom:calc(96px + env(safe-area-inset-bottom)); }
+header { background:var(--green); color:#fff; padding:20px 20px 24px; }
+header p { margin:0; color:#D5E8E1; font-size:14px; }
+h1 { margin:2px 0 0; font-size:40px; line-height:1.25; font-weight:700; font-variant-numeric:tabular-nums; }
+header .flow { display:flex; gap:24px; margin-top:4px; color:#fff; }
+main { display:grid; gap:12px; padding:14px; max-width:640px; margin:0 auto; }
+section { background:#fff; border-radius:16px; padding:16px; display:grid; gap:12px; }
+h2 { margin:0; font-size:16px; }
+.row { display:flex; justify-content:space-between; align-items:center; gap:12px; }
+.row > :first-child { min-width:0; overflow-wrap:anywhere; }
+.row > :last-child { white-space:nowrap; font-variant-numeric:tabular-nums; }
+.row b { font-weight:600; }
+small { color:var(--muted); font-size:13px; display:block; }
+.bar { height:8px; border-radius:4px; background:var(--line); overflow:hidden; margin-top:6px; }
+.bar i { display:block; height:100%; background:var(--green); }
+.bar i.over { background:#B3401F; }
+.pill { padding:3px 12px; border-radius:14px; font-weight:600; font-size:13px; margin-left:8px; }
+.ok { background:#D3EEDF; color:#0A4034; } .due { background:#FBE3A6; color:#4A3500; }
+nav { position:fixed; inset:auto 0 0; display:flex; gap:8px; padding:12px 14px calc(12px + env(safe-area-inset-bottom)); background:#fff; border-top:1px solid var(--line); }
+button { font:inherit; font-weight:600; min-height:48px; border-radius:14px; border:2px solid var(--green); background:#fff; color:var(--green); cursor:pointer; padding:0 12px; }
+button.main { background:var(--green); color:#fff; } button:disabled { opacity:.5; }
+nav button { flex:1; }
+:focus-visible { outline:3px solid #F2C14E; outline-offset:2px; }
+dialog { border:0; padding:20px; width:100%; max-width:640px; margin:auto auto 0; border-radius:20px 20px 0 0; color:inherit; }
+dialog::backdrop { background:#0008; }
+form { display:grid; gap:14px; } label { display:grid; gap:6px; font-weight:500; }
+input, select { font:inherit; font-size:18px; width:100%; min-height:50px; border:1px solid #9DB0A9; border-radius:12px; padding:0 14px; background:#fff; color:inherit; }
+#err { color:#9A2F12; margin:0; } #err:empty { display:none; }
+#toast { position:fixed; left:14px; right:14px; bottom:calc(92px + env(safe-area-inset-bottom)); background:var(--ink); color:#fff; padding:12px 16px; border-radius:12px; text-align:center; }
+#toast:empty { display:none; }
+</style>
+</head>
+<body>
+<div id="app"><header><p>የቤት በጀት</p><h1 id="state">በመክፈት ላይ…</h1></header></div>
+<nav hidden>
+  <button class="main" data-open="contribute">መዋጮ</button>
+  <button data-open="spend">ወጪ</button>
+  <button data-open="borrow">ብድር</button>
+</nav>
+<div id="toast" role="status"></div>
+<dialog aria-labelledby="dt"><form method="dialog">
+  <h2 id="dt"></h2>
+  <label>መጠን (ብር)<input id="amount" inputmode="numeric" autocomplete="off" required></label>
+  <label id="catBox">ዘርፍ<select id="category"></select></label>
+  <label id="noteBox">ማስታወሻ (ካስፈለገ)<input id="note" maxlength="60" autocomplete="off"></label>
+  <p id="err" role="alert"></p>
+  <button class="main" id="send" type="submit">መዝግብ</button>
+  <button type="button" id="close">ተመለስ</button>
+</form></dialog>
+<script>
+const API = "https://truhbzlkyfqxuitcxvao.supabase.co/functions/v1/dashboard-api";
+const ETH = ["መስከረም","ጥቅምት","ኅዳር","ታኅሣሥ","ጥር","የካቲት","መጋቢት","ሚያዝያ","ግንቦት","ሰኔ","ሐምሌ","ነሐሴ"];
+const GREG = ["ጃንዋሪ","ፌብሩዋሪ","ማርች","ኤፕሪል","ሜይ","ጁን","ጁላይ","ኦገስት","ሴፕቴምበር","ኦክቶበር","ኖቬምበር","ዲሴምበር"];
+const tg = window.Telegram?.WebApp;
+const $ = (s) => document.querySelector(s);
+const birr = (n) => n.toLocaleString("en-US");
+let view, action, lender;
+
+// Names and notes are typed by people, so everything goes in as text, never as HTML.
+function el(tag, cls, ...kids) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  e.append(...kids.filter((k) => k != null));
+  return e;
+}
+const row = (a, b) => el("div", "row", el("span", "", ...[a].flat()), el("span", "", ...[b].flat()));
+const card = (title, ...kids) => el("section", "", el("h2", "", title), ...kids);
+const pill = (text, ok) => el("span", "pill " + (ok ? "ok" : "due"), text);
+function bar(value, max) {
+  const fill = el("i", value > max ? "over" : "");
+  fill.style.width = Math.min(100, max ? value / max * 100 : value ? 100 : 0) + "%";
+  return el("div", "bar", fill);
+}
+
+function myLoans(v) {
+  const kids = [];
+  for (const d of v.owe) {
+    const b = el("button", "", "መልሻለሁ");
+    b.onclick = () => open("repay", d);
+    kids.push(row([el("b", "", "ያለብኝ ዕዳ"), el("small", "", `ለ${d.name} የምመልሰው` + (d.pending ? ` · ${birr(d.pending)} ማረጋገጫ ይጠብቃል` : ""))], pill(birr(d.owed) + " ብር")));
+    if (d.owed > d.pending) kids.push(b);
+  }
+  for (const d of v.lent) kids.push(row([el("b", "", "ያበደርኩት"), el("small", "", `${d.name} የሚመልስልኝ`)], pill(birr(d.owed) + " ብር", true)));
+  return card("የእኔ ብድር", ...(kids.length ? kids : [el("span", "", "ያልተመለሰ ብድር የለም")]));
+}
+
+function render() {
+  const v = view, a = v.admin, [y, m] = v.period.split("-").map(Number);
+  const month = (v.calendar === "greg" ? GREG : ETH)[m - 1] + " " + y;
+  const left = Math.max(v.me.share - v.me.paid, 0);
+  const head = el("header", "");
+  const main = el("main", "");
+  if (a) {
+    head.append(el("p", "", `${month} · በጋራ ሂሳቡ ያለ`), el("h1", "", birr(a.balance) + " ብር"),
+      el("div", "flow", el("span", "", "የገባ " + birr(a.came)), el("span", "", "የወጣ " + birr(a.went))));
+    main.append(
+      card("መዋጮ", ...a.members.map((x) => row(x.name, [`${birr(x.paid)} / ${birr(x.share)}`, pill(x.paid >= x.share ? "ከፍሏል" : "ይቀራል", x.paid >= x.share)]))),
+      card("ወጪ", ...a.categories.filter((x) => x.budget || x.spent).map((x) =>
+        el("div", "", row(x.name, el("b", "", birr(x.spent) + (x.budget ? " / " + birr(x.budget) : ""))), bar(x.spent, x.budget)))),
+      card("ማን ምን አወጣ", ...(a.spent.length ? a.spent.map((x) => row([el("b", "", x.name), ` · ${x.note || x.category}`], birr(x.amount))) : [el("span", "", "በዚህ ወር ገና ወጪ የለም")])),
+      card("ያልተመለሱ ብድሮች", ...(a.loans.length ? a.loans.map((x) => row([el("b", "", x.from), ` ለ${x.to} የሚመልሰው`], birr(x.owed))) : [el("span", "", "ያልተመለሰ ብድር የለም")])));
+    if (v.owe.length) main.append(myLoans(v));
+  } else {
+    head.append(el("p", "", `${v.me.name} · ${month}`), el("p", "", "የሚቀረው"), el("h1", "", birr(left) + " ብር"));
+    main.append(card("የእኔ ድርሻ", row("ድርሻ", el("b", "", birr(v.me.share) + " ብር")), row("ያስገባሁት", el("b", "", birr(v.me.paid) + " ብር")), bar(Math.min(v.me.paid, v.me.share), v.me.share)), myLoans(v));
+  }
+  $("#app").replaceChildren(head, main);
+  $("nav").hidden = false;
+  $("#category").replaceChildren(...v.categories.map((c) => new Option(c.name, c.id)));
+  $("[data-open=borrow]").disabled = left === 0;
+}
+
+function open(kind, debt) {
+  action = kind; lender = debt?.id;
+  const left = Math.max(view.me.share - view.me.paid, 0);
+  $("#dt").textContent = { contribute: "መዋጮ አስገባሁ", spend: "ከጋራ ሂሳቡ ወጪ", borrow: "ለመዋጮ ብድር መጠየቅ", repay: `ለ${debt?.name} መልሻለሁ` }[kind];
+  $("#amount").value = { contribute: left || "", borrow: left || "", repay: debt && debt.owed - debt.pending }[kind] ?? "";
+  $("#catBox").hidden = $("#noteBox").hidden = kind !== "spend";
+  $("#catBox").style.display = $("#noteBox").style.display = kind === "spend" ? "" : "none";
+  $("#note").value = ""; $("#err").textContent = "";
+  $("dialog").showModal();
+}
+
+async function call(extra) {
+  const res = await fetch(API, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ initData: tg?.initData ?? "", ...extra }) });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || "server");
+  return data;
+}
+
+document.querySelectorAll("[data-open]").forEach((b) => b.onclick = () => open(b.dataset.open));
+$("#close").onclick = () => $("dialog").close();
+$("form").onsubmit = async (ev) => {
+  ev.preventDefault();
+  const amount = Number($("#amount").value.replace(/[,\s]/g, ""));
+  if (!Number.isInteger(amount) || amount <= 0) { $("#err").textContent = "መጠኑን በሙሉ ብር ይጻፉ።"; return; }
+  $("#send").disabled = true; $("#err").textContent = "";
+  try {
+    const r = await call({ action, amount, lender, category: $("#category").value, note: $("#note").value });
+    view = r.view; render();
+    if (!r.done) { $("#err").textContent = "አልተመዘገበም። ምክንያቱን ቡቱ ቻቱ ላይ ጽፎልዎታል።"; return; }
+    $("dialog").close();
+    tg?.HapticFeedback?.notificationOccurred("success");
+    $("#toast").textContent = { borrow: "ጥያቄው ለሌሎቹ ተልኳል", repay: "አበዳሪው እንዲያረጋግጥ ተልኳል" }[action] ?? "ተመዝግቧል";
+    setTimeout(() => $("#toast").textContent = "", 3000);
+  } catch { $("#err").textContent = "ግንኙነት አልተሳካም። መመዝገቡን ቻቱ ላይ አይተው እንደገና ይሞክሩ።"; }
+  finally { $("#send").disabled = false; }
+};
+
+(async () => {
+  tg?.ready(); tg?.expand();
+  try { tg?.setHeaderColor("#0F5C4A"); } catch {}
+  const fail = (t) => { $("#state").textContent = t; $("#state").style.fontSize = "20px"; };
+  if (!tg?.initData) return fail("ይህ ገጽ የሚከፈተው ከቴሌግራም ቡቱ ውስጥ ነው።");
+  const refresh = async () => { view = (await call({})).view; render(); };
+  try { await refresh(); } catch (e) {
+    return fail(e.message === "member" ? "ገና አልተመዘገቡም። የመግቢያ ሊንክዎን ከአድሚኑ ይጠይቁ።" : e.message === "signature" ? "ገጹን ዘግተው ከቡቱ እንደገና ይክፈቱ።" : "መክፈት አልተቻለም። ትንሽ ቆይተው ይሞክሩ።");
+  }
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && !$("dialog").open) refresh().catch(() => {}); });
+})();
+</script>
+</body>
+</html>
