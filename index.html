@@ -27,7 +27,7 @@ small { color:var(--muted); font-size:13px; display:block; }
 .bar i { display:block; height:100%; background:var(--green); }
 .bar i.over { background:#B3401F; }
 .pill { padding:3px 12px; border-radius:14px; font-weight:600; font-size:13px; margin-left:8px; }
-.ok { background:#D3EEDF; color:#0A4034; } .due { background:#FBE3A6; color:#4A3500; }
+.ok { background:#D3EEDF; color:#0A4034; } .due { background:#FBE3A6; color:#4A3500; } .late { background:#F8D3C8; color:#7A1F08; }
 nav { position:fixed; inset:auto 0 0; display:flex; gap:8px; padding:12px 14px calc(12px + env(safe-area-inset-bottom)); background:#fff; border-top:1px solid var(--line); }
 button { font:inherit; font-weight:600; min-height:48px; border-radius:14px; border:2px solid var(--green); background:#fff; color:var(--green); cursor:pointer; padding:0 12px; }
 button.main { background:var(--green); color:#fff; } button:disabled { opacity:.5; }
@@ -57,20 +57,21 @@ input[readonly] { background:var(--bg); font-weight:600; } dialog { max-height:9
 <div id="toast" role="status"></div>
 <dialog aria-labelledby="dt"><form method="dialog">
   <h2 id="dt"></h2>
+  <label id="catBox">ዘርፍ<select id="category"></select></label>
   <div id="spendBox" style="display:grid;gap:14px">
     <fieldset><legend>ገንዘቡ ከየት ወጣ?</legend>
       <label class="choice"><input type="radio" name="source" value="pocket"><span>ከራሴ ኪስ<small>ከመዋጮዬ ይቀነሳል</small></span></label>
       <label class="choice"><input type="radio" name="source" value="shared"><span>ከተሰበሰበው<small>ከጋራ ሂሳቡ ይቀነሳል</small></span></label>
     </fieldset>
-    <label>ዘርፍ<select id="category"></select></label>
-    <label>ምን ተገዛ?<input id="item" maxlength="60" autocomplete="off" placeholder="ለምሳሌ ሽንኩርት"></label>
-    <div class="three">
+    <label class="goods">ምን ተገዛ?<input id="item" maxlength="60" autocomplete="off" placeholder="ለምሳሌ ሽንኩርት"></label>
+    <div class="three goods">
       <label>ብዛት<input id="qty" inputmode="decimal" autocomplete="off"></label>
       <label>መለኪያ<select id="unit"><option>ኪሎ</option><option>ሊትር</option><option>ፍሬ</option><option>እሽግ</option></select></label>
       <label>ያንዱ ዋጋ<input id="price" inputmode="decimal" autocomplete="off"></label>
     </div>
   </div>
-  <label><span id="amountLabel"></span><input id="amount" inputmode="numeric" autocomplete="off"></label>
+  <label id="amountBox"><span id="amountLabel"></span><input id="amount" inputmode="numeric" autocomplete="off"></label>
+  <label id="dayBox">በወር በስንተኛው ቀን? (0 = አጥፋ)<input id="day" inputmode="numeric" autocomplete="off"></label>
   <small id="seen">ይህንን ወጪ ሦስታችሁም ታያላችሁ።</small>
   <p id="err" role="alert"></p>
   <button class="main" id="send" type="submit">መዝግብ</button>
@@ -83,7 +84,7 @@ const GREG = ["ጃንዋሪ","ፌብሩዋሪ","ማርች","ኤፕሪል","ሜ�
 const tg = window.Telegram?.WebApp;
 const $ = (s) => document.querySelector(s);
 const birr = (n) => n.toLocaleString("en-US");
-let view, action, lender;
+let view, action, lender, due;
 
 // Names and notes are typed by people, so everything goes in as text, never as HTML.
 function el(tag, cls, ...kids) {
@@ -122,6 +123,27 @@ function shopping(v) {
   ], el("b", "", birr(x.amount)))) : [el("span", "", "በዚህ ወር ገና የተገዛ የለም")]));
 }
 
+function payments(v) {
+  const names = v.calendar === "greg" ? GREG : ETH, kids = [];
+  for (const b of v.bills) {
+    const tag = pill(b.left > 0 ? `${b.left} ቀን ቀረው` : b.left === 0 ? "ዛሬ ነው" : `${-b.left} ቀን አልፎታል`, b.left > 3);
+    if (b.left <= 0) tag.className = "pill late";
+    kids.push(row([el("b", "", b.name), el("small", "", `${names[b.date[0] - 1]} ${b.date[1]}` + (b.amount ? ` · ${birr(b.amount)} ብር` : ""))], tag));
+    if (b.left <= 10) {
+      const pay = el("button", "", "ተከፍሏል");
+      pay.setAttribute("aria-label", b.name + " ተከፍሏል");
+      pay.onclick = () => open("spend", b);
+      kids.push(pay);
+    }
+  }
+  if (v.isAdmin) {
+    const set = el("button", "", "የክፍያ ቀን ጨምር ወይም ቀይር");
+    set.onclick = () => open("bill");
+    kids.push(set);
+  }
+  return kids.length ? card("ቀጣይ ክፍያዎች", ...kids) : "";
+}
+
 function render() {
   const v = view, a = v.admin, [y, m] = v.period.split("-").map(Number);
   const month = (v.calendar === "greg" ? GREG : ETH)[m - 1] + " " + y;
@@ -132,6 +154,7 @@ function render() {
     head.append(el("p", "", `${month} · በጋራ ሂሳቡ ያለ`), el("h1", "", birr(a.balance) + " ብር"),
       el("div", "flow", el("span", "", "የገባ " + birr(a.came)), el("span", "", "የወጣ " + birr(a.went))));
     main.append(
+      payments(v),
       card("መዋጮ", ...a.members.map((x) => row(x.name, [`${birr(x.paid)} / ${birr(x.share)}`, pill(x.paid >= x.share ? "ከፍሏል" : "ይቀራል", x.paid >= x.share)]))),
       card("ወጪ", ...a.categories.filter((x) => x.budget || x.spent).map((x) =>
         el("div", "", row(x.name, el("b", "", birr(x.spent) + (x.budget ? " / " + birr(x.budget) : ""))), bar(x.spent, x.budget)))),
@@ -140,7 +163,7 @@ function render() {
     if (v.owe.length) main.append(myLoans(v));
   } else {
     head.append(el("p", "", `${v.me.name} · ${month}`), el("p", "", "የሚቀረው"), el("h1", "", birr(left) + " ብር"));
-    main.append(card("የእኔ ድርሻ", row("ድርሻ", el("b", "", birr(v.me.share) + " ብር")), row("ያስገባሁት", el("b", "", birr(v.me.paid) + " ብር")), bar(Math.min(v.me.paid, v.me.share), v.me.share),
+    main.append(payments(v), card("የእኔ ድርሻ", row("ድርሻ", el("b", "", birr(v.me.share) + " ብር")), row("ያስገባሁት", el("b", "", birr(v.me.paid) + " ብር")), bar(Math.min(v.me.paid, v.me.share), v.me.share),
       v.me.paid > v.me.share ? row("ከድርሻዬ በላይ ያወጣሁት", el("b", "", birr(v.me.paid - v.me.share) + " ብር")) : ""), shopping(v), myLoans(v));
   }
   $("#app").replaceChildren(head, main);
@@ -150,11 +173,16 @@ function render() {
 }
 
 function open(kind, debt) {
-  action = kind; lender = debt?.id;
+  action = kind; lender = debt?.id; due = kind === "spend" ? debt?.due : undefined;
   const left = Math.max(view.me.share - view.me.paid, 0);
-  $("#dt").textContent = { contribute: "መዋጮ አስገባሁ", spend: "ለጋራ የወጣ ወጪ", borrow: "ለመዋጮ ብድር መጠየቅ", repay: `ለ${debt?.name} መልሻለሁ` }[kind];
-  $("#amount").value = { contribute: left || "", borrow: left || "", repay: debt && debt.owed - debt.pending }[kind] ?? "";
+  $("#dt").textContent = { contribute: "መዋጮ አስገባሁ", spend: debt ? `${debt.name} ክፍያ` : "ለጋራ የወጣ ወጪ", bill: "የክፍያ ቀን", borrow: "ለመዋጮ ብድር መጠየቅ", repay: `ለ${debt?.name} መልሻለሁ` }[kind];
+  $("#amount").value = { contribute: left || "", borrow: left || "", repay: debt && debt.owed - debt.pending, spend: debt?.amount || "" }[kind] ?? "";
   const spend = kind === "spend";
+  // A bill already says what is being paid, so only the source and the amount are left to fill in.
+  $("#catBox").hidden = !(kind === "bill" || spend && !debt);
+  $("#category").value = String(spend && debt ? debt.id : view.categories[0].id);
+  document.querySelectorAll(".goods").forEach((x) => x.hidden = !!debt);
+  $("#dayBox").hidden = kind !== "bill"; $("#amountBox").hidden = kind === "bill"; $("#day").value = "";
   $("#spendBox").style.display = spend ? "grid" : "none"; $("#seen").hidden = !spend;
   $("#amountLabel").textContent = spend ? "ጠቅላላ (ብር)" : "መጠን (ብር)";
   for (const id of ["item", "qty", "price"]) $("#" + id).value = "";
@@ -184,15 +212,17 @@ $("#close").onclick = () => $("dialog").close();
 $("form").onsubmit = async (ev) => {
   ev.preventDefault();
   const amount = Number($("#amount").value.replace(/[,\s]/g, ""));
-  if (!Number.isInteger(amount) || amount <= 0) { $("#err").textContent = "መጠኑን በሙሉ ብር ይጻፉ።"; return; }
+  const day = $("#day").value.trim();
+  if (action === "bill" && !(/^\d+$/.test(day) && Number(day) <= 30)) { $("#err").textContent = "ከ1 እስከ 30 ያለ ቀን ይጻፉ።"; return; }
+  if (action !== "bill" && (!Number.isInteger(amount) || amount <= 0)) { $("#err").textContent = "መጠኑን በሙሉ ብር ይጻፉ።"; return; }
   const source = $("[name=source]:checked")?.value;
   if (action === "spend" && !source) { $("#err").textContent = "ገንዘቡ ከየት እንደወጣ ይምረጡ።"; return; }
   if (action === "spend" && !!num("#qty") !== !!num("#price")) { $("#err").textContent = "ብዛቱንም ዋጋውንም ይሙሉ፤ ወይም ሁለቱንም ባዶ ይተዉ።"; return; }
   $("#send").disabled = true; $("#err").textContent = "";
   try {
-    const r = await call({ action, amount, lender, category: $("#category").value, source, item: $("#item").value, qty: num("#qty"), unit: $("#unit").value, price: num("#price") });
+    const r = await call({ action, amount, lender, due, day, category: $("#category").value, source, item: $("#item").value, qty: num("#qty"), unit: $("#unit").value, price: num("#price") });
     view = r.view; render();
-    if (!r.done) { $("#err").textContent = action === "spend" ? "አልተመዘገበም። ቁጥሮቹን ያረጋግጡ።" : "አልተመዘገበም። ምክንያቱን ቡቱ ቻቱ ላይ ጽፎልዎታል።"; return; }
+    if (!r.done) { $("#err").textContent = due != null ? "አልተመዘገበም። ይህ ክፍያ አስቀድሞ ተመዝግቦ ሊሆን ይችላል።" : action === "spend" ? "አልተመዘገበም። ቁጥሮቹን ያረጋግጡ።" : "አልተመዘገበም። ምክንያቱን ቡቱ ቻቱ ላይ ጽፎልዎታል።"; return; }
     $("dialog").close();
     tg?.HapticFeedback?.notificationOccurred("success");
     $("#toast").textContent = { borrow: "ጥያቄው ለሌሎቹ ተልኳል", repay: "አበዳሪው እንዲያረጋግጥ ተልኳል" }[action] ?? "ተመዝግቧል";
