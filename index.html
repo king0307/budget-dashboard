@@ -42,6 +42,9 @@ fieldset { border:0; padding:0; margin:0; display:grid; gap:8px; } legend { font
 .choice:has(:checked) { border-color:var(--green); background:#EAF5F0; } .choice input { width:20px; min-height:20px; accent-color:var(--green); flex:none; }
 .three { display:grid; grid-template-columns:1fr 1fr 1fr; gap:8px; align-items:end; }
 input[readonly] { background:var(--bg); font-weight:600; } dialog { max-height:94dvh; overflow:auto; }
+.mini { min-height:44px; padding:0 14px; border-radius:12px; margin-left:8px; font-size:14px; }
+.danger { border-color:#9A2F12; color:#9A2F12; } .pair { display:flex; gap:8px; } .pair button { flex:1; }
+input[type=file] { font-size:15px; padding:10px; min-height:auto; }
 #err { color:#9A2F12; margin:0; } #err:empty { display:none; }
 #toast { position:fixed; left:14px; right:14px; bottom:calc(92px + env(safe-area-inset-bottom)); background:var(--ink); color:#fff; padding:12px 16px; border-radius:12px; text-align:center; }
 #toast:empty { display:none; }
@@ -71,6 +74,8 @@ input[readonly] { background:var(--bg); font-weight:600; } dialog { max-height:9
     </div>
   </div>
   <label id="amountBox"><span id="amountLabel"></span><input id="amount" inputmode="numeric" autocomplete="off"></label>
+  <label id="photoBox">የክፍያ screenshot<input type="file" id="photo" accept="image/*"></label>
+  <small id="photoHint">screenshot ካላያያዙ አድሚኑ እስኪያጸድቅ አይመዘገብም።</small>
   <label id="dayBox">በወር በስንተኛው ቀን? (0 = አጥፋ)<input id="day" inputmode="numeric" autocomplete="off"></label>
   <small id="seen">ይህንን ወጪ ሦስታችሁም ታያላችሁ።</small>
   <p id="err" role="alert"></p>
@@ -144,6 +149,39 @@ function payments(v) {
   return kids.length ? card("ቀጣይ ክፍያዎች", ...kids) : "";
 }
 
+// Telegram's own confirm box where there is one, so a tap cannot delete by accident.
+const ask = (text) => new Promise((ok) => tg?.showConfirm ? tg.showConfirm(text, ok) : ok(confirm(text)));
+
+async function decide(action, id, question) {
+  if (!await ask(question)) return;
+  try {
+    const r = await call({ action, id });
+    view = r.view; render();
+    toast(r.done ? { approve: "ጸድቋል", reject: "ውድቅ ተደርጓል", delete: "ተሰርዟል" }[action] : "አልተሳካም፤ ገጹን አድሰው ይሞክሩ።");
+  } catch { toast("ግንኙነት አልተሳካም።"); }
+}
+function toast(t) { $("#toast").textContent = t; setTimeout(() => $("#toast").textContent = "", 3000); }
+
+function approvals(a) {
+  if (!a.pending.length) return "";
+  return card("ማጽደቅ የሚጠብቁ መዋጮዎች", ...a.pending.flatMap((w) => {
+    const yes = el("button", "main", "አጽድቅ"), no = el("button", "danger", "አትቀበል");
+    yes.onclick = () => decide("approve", w.id, `የ${w.name} ${birr(w.amount)} ብር መዋጮ ገብቷል?`);
+    no.onclick = () => decide("reject", w.id, `የ${w.name} ${birr(w.amount)} ብር መዋጮ አልገባም፤ ውድቅ ይደረግ?`);
+    return [row([el("b", "", w.name), el("small", "", "screenshot የለውም")], el("b", "", birr(w.amount) + " ብር")), el("div", "pair", yes, no)];
+  }));
+}
+
+function records(a) {
+  return card("የዚህ ወር ምዝገባዎች", ...(a.entries.length ? a.entries.map((e) => {
+    const del = el("button", "mini danger", "ሰርዝ");
+    const label = e.kind === "contribution" ? "መዋጮ" : e.pocket ? "ከኪስ ግዢ" : "ወጪ";
+    del.setAttribute("aria-label", `${e.name} ${label} ${e.amount} ሰርዝ`);
+    del.onclick = () => decide("delete", e.id, `የ${e.name} ${label} (${birr(e.amount)} ብር) ይሰረዝ?` + (e.pocket ? " ከመዋጮውም ይቀነሳል።" : ""));
+    return row([el("b", "", e.name), ` · ${label}`, el("small", "", [e.what, e.receipt && "📎 ደረሰኝ አለው"].filter(Boolean).join(" · "))], [birr(e.amount), del]);
+  }) : [el("span", "", "በዚህ ወር ገና ምዝገባ የለም")]));
+}
+
 function render() {
   const v = view, a = v.admin, [y, m] = v.period.split("-").map(Number);
   const month = (v.calendar === "greg" ? GREG : ETH)[m - 1] + " " + y;
@@ -154,16 +192,19 @@ function render() {
     head.append(el("p", "", `${month} · በጋራ ሂሳቡ ያለ`), el("h1", "", birr(a.balance) + " ብር"),
       el("div", "flow", el("span", "", "የገባ " + birr(a.came)), el("span", "", "የወጣ " + birr(a.went))));
     main.append(
+      approvals(a),
       payments(v),
       card("መዋጮ", ...a.members.map((x) => row(x.name, [`${birr(x.paid)} / ${birr(x.share)}`, pill(x.paid >= x.share ? "ከፍሏል" : "ይቀራል", x.paid >= x.share)]))),
       card("ወጪ", ...a.categories.filter((x) => x.budget || x.spent).map((x) =>
         el("div", "", row(x.name, el("b", "", birr(x.spent) + (x.budget ? " / " + birr(x.budget) : ""))), bar(x.spent, x.budget)))),
       shopping(v),
+      records(a),
       card("ያልተመለሱ ብድሮች", ...(a.loans.length ? a.loans.map((x) => row([el("b", "", x.from), ` ለ${x.to} የሚመልሰው`], birr(x.owed))) : [el("span", "", "ያልተመለሰ ብድር የለም")])));
     if (v.owe.length) main.append(myLoans(v));
   } else {
     head.append(el("p", "", `${v.me.name} · ${month}`), el("p", "", "የሚቀረው"), el("h1", "", birr(left) + " ብር"));
     main.append(payments(v), card("የእኔ ድርሻ", row("ድርሻ", el("b", "", birr(v.me.share) + " ብር")), row("ያስገባሁት", el("b", "", birr(v.me.paid) + " ብር")), bar(Math.min(v.me.paid, v.me.share), v.me.share),
+      ...v.waiting.map((w) => row("ማጽደቅ የሚጠብቅ", pill(birr(w.amount) + " ብር"))),
       v.me.paid > v.me.share ? row("ከድርሻዬ በላይ ያወጣሁት", el("b", "", birr(v.me.paid - v.me.share) + " ብር")) : ""), shopping(v), myLoans(v));
   }
   $("#app").replaceChildren(head, main);
@@ -182,6 +223,7 @@ function open(kind, debt) {
   $("#catBox").hidden = !(kind === "bill" || spend && !debt);
   $("#category").value = String(spend && debt ? debt.id : view.categories[0].id);
   document.querySelectorAll(".goods").forEach((x) => x.hidden = !!debt);
+  $("#photoBox").hidden = kind !== "contribute"; $("#photoHint").hidden = kind !== "contribute" || view.isAdmin; $("#photo").value = "";
   $("#dayBox").hidden = kind !== "bill"; $("#amountBox").hidden = kind === "bill"; $("#day").value = "";
   $("#spendBox").style.display = spend ? "grid" : "none"; $("#seen").hidden = !spend;
   $("#amountLabel").textContent = spend ? "ጠቅላላ (ብር)" : "መጠን (ብር)";
@@ -199,6 +241,16 @@ for (const id of ["#qty", "#price"]) $(id).oninput = () => {
   else if ($("#amount").readOnly) $("#amount").value = "";
   $("#amount").readOnly = both;
 };
+
+// Phone screenshots are large; a smaller JPEG is plenty to read a receipt.
+async function shrink(file) {
+  const img = await createImageBitmap(file);
+  const k = Math.min(1, 1600 / Math.max(img.width, img.height));
+  const c = document.createElement("canvas");
+  c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+  c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+  return c.toDataURL("image/jpeg", 0.8);
+}
 
 async function call(extra) {
   const res = await fetch(API, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ initData: tg?.initData ?? "", ...extra }) });
@@ -220,13 +272,15 @@ $("form").onsubmit = async (ev) => {
   if (action === "spend" && !!num("#qty") !== !!num("#price")) { $("#err").textContent = "ብዛቱንም ዋጋውንም ይሙሉ፤ ወይም ሁለቱንም ባዶ ይተዉ።"; return; }
   $("#send").disabled = true; $("#err").textContent = "";
   try {
-    const r = await call({ action, amount, lender, due, day, category: $("#category").value, source, item: $("#item").value, qty: num("#qty"), unit: $("#unit").value, price: num("#price") });
+    const file = action === "contribute" && $("#photo").files[0];
+    let photo;
+    if (file) try { photo = await shrink(file); } catch { $("#err").textContent = "ፎቶውን መክፈት አልተቻለም፤ ሌላ ይሞክሩ።"; return; }
+    const r = await call({ action, amount, lender, due, day, photo, category: $("#category").value, source, item: $("#item").value, qty: num("#qty"), unit: $("#unit").value, price: num("#price") });
     view = r.view; render();
     if (!r.done) { $("#err").textContent = due != null ? "አልተመዘገበም። ይህ ክፍያ አስቀድሞ ተመዝግቦ ሊሆን ይችላል።" : action === "spend" ? "አልተመዘገበም። ቁጥሮቹን ያረጋግጡ።" : "አልተመዘገበም። ምክንያቱን ቡቱ ቻቱ ላይ ጽፎልዎታል።"; return; }
     $("dialog").close();
     tg?.HapticFeedback?.notificationOccurred("success");
-    $("#toast").textContent = { borrow: "ጥያቄው ለሌሎቹ ተልኳል", repay: "አበዳሪው እንዲያረጋግጥ ተልኳል" }[action] ?? "ተመዝግቧል";
-    setTimeout(() => $("#toast").textContent = "", 3000);
+    toast(r.waiting ? "ተልኳል፤ አድሚኑ ሲያጸድቅ ይመዘገባል" : { borrow: "ጥያቄው ለሌሎቹ ተልኳል", repay: "አበዳሪው እንዲያረጋግጥ ተልኳል" }[action] ?? "ተመዝግቧል");
   } catch { $("#err").textContent = "ግንኙነት አልተሳካም። መመዝገቡን ቻቱ ላይ አይተው እንደገና ይሞክሩ።"; }
   finally { $("#send").disabled = false; }
 };
